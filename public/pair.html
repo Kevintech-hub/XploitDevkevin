@@ -340,6 +340,24 @@
             display: none;
         }
 
+
+        #session-box { display: none; margin-top: 1.5rem; }
+        #session-status { color: var(--success); font-weight: 600; margin-bottom: 0.5rem; }
+        #session-id {
+            width: 100%;
+            min-height: 90px;
+            resize: vertical;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid var(--primary);
+            background: rgba(0, 0, 0, 0.35);
+            color: var(--primary);
+            font-family: monospace;
+            font-size: 0.8rem;
+            word-break: break-all;
+        }
+        #session-note { font-size: 0.85rem; opacity: 0.8; margin-top: 0.5rem; }
+
         @media (max-width: 480px) {
             .container {
                 padding: 1.5rem;
@@ -432,6 +450,17 @@
                 </a>
             </div>
             
+            <div id="session-box">
+                <div id="session-status"><i class="fas fa-check-circle"></i> Connected Successfully!</div>
+                <p>Your Session ID is:</p>
+                <textarea id="session-id" readonly></textarea>
+                <div class="action-buttons">
+                    <button id="copy-session-btn" class="action-btn copy-btn">
+                        <i class="fas fa-copy"></i> COPY SESSION ID
+                    </button>
+                </div>
+                <div id="session-note">It was also sent to your WhatsApp inbox.</div>
+            </div>
             <div class="success-message" id="success-message">
                 <i class="fas fa-check-circle"></i> Code copied to clipboard!
             </div>
@@ -508,6 +537,7 @@
                 
                 pairCodeDiv.textContent = code;
                 resultDiv.style.display = 'block';
+                if (data.token) pollSession(data.token);
                 
                 resultDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 
@@ -529,6 +559,54 @@
                 setTimeout(() => {
                     successMessage.style.display = 'none';
                 }, 2000);
+            });
+        });
+
+
+        const sessionBox = document.getElementById('session-box');
+        const sessionIdBox = document.getElementById('session-id');
+        const sessionNote = document.getElementById('session-note');
+        const copySessionBtn = document.getElementById('copy-session-btn');
+        let pollTimer = null;
+
+        function pollSession(token) {
+            clearInterval(pollTimer);
+            sessionBox.style.display = 'none';
+            const started = Date.now();
+            pollTimer = setInterval(async () => {
+                if (Date.now() - started > 5 * 60 * 1000) return clearInterval(pollTimer);
+                try {
+                    const { data } = await axios.get(`/code/status?token=${token}`);
+                    if (data.status === 'connected' && data.session) {
+                        clearInterval(pollTimer);
+                        sessionIdBox.value = data.session;
+                        sessionBox.style.display = 'block';
+                        sessionBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        // whatsappSent may flip a moment later; check once more
+                        if (!data.whatsappSent) {
+                            sessionNote.textContent = 'Sending to your WhatsApp inbox...';
+                            setTimeout(async () => {
+                                try {
+                                    const r = await axios.get(`/code/status?token=${token}`);
+                                    sessionNote.textContent = r.data.whatsappSent
+                                        ? 'It was also sent to your WhatsApp inbox.'
+                                        : 'Could not send to WhatsApp - copy it from here.';
+                                } catch (e) {}
+                            }, 8000);
+                        }
+                    } else if (data.status === 'failed') {
+                        clearInterval(pollTimer);
+                    }
+                } catch (e) {
+                    if (e.response && e.response.status === 404) clearInterval(pollTimer);
+                }
+            }, 2000);
+        }
+
+        copySessionBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(sessionIdBox.value).then(() => {
+                copySessionBtn.innerHTML = '<i class="fas fa-check"></i> COPIED';
+                setTimeout(() => { copySessionBtn.innerHTML = '<i class="fas fa-copy"></i> COPY SESSION ID'; }, 2000);
             });
         });
 
