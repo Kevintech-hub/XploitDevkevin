@@ -6,6 +6,7 @@ const {
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 let router = express.Router();
 const pino = require("pino");
 const { sendButtons } = require('gifted-btns');
@@ -23,6 +24,29 @@ const {
 } = require("@whiskeysockets/baileys");
 
 const sessionDir = path.join(__dirname, "session");
+const SESSION_PREFIX = 'JEXPLOIT-BOT:~';
+
+// In-memory store so the web page can show the session ID after the user links.
+// Keyed by a long random token (NOT the short folder id) so nobody can guess it.
+// Entries are single-use-ish and auto-expire.
+const pending = new Map();
+const PENDING_TTL = 10 * 60 * 1000;
+
+function setPending(token, data) {
+    const prev = pending.get(token);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const timer = setTimeout(() => pending.delete(token), PENDING_TTL);
+    timer.unref?.();
+    pending.set(token, { ...prev, ...data, timer });
+}
+
+router.get('/status', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const entry = pending.get(String(req.query.token || ''));
+    if (!entry) return res.status(404).json({ status: 'expired' });
+    const { status, session, whatsappSent } = entry;
+    res.json({ status, session, whatsappSent });
+});
 
 async function waitForValidCreds(credsPath, maxAttempts = 20, interval = 2000) {
     for (let i = 0; i < maxAttempts; i++) {
@@ -45,6 +69,7 @@ async function waitForValidCreds(credsPath, maxAttempts = 20, interval = 2000) {
 
 router.get('/', async (req, res) => {
     const id = giftedId();
+    const token = crypto.randomBytes(24).toString('hex');
     let num = req.query.number;
     let responseSent = false;
     let sessionCleanedUp = false;
@@ -93,7 +118,8 @@ router.get('/', async (req, res) => {
                 const formattedCode = code?.match(/.{1,4}/g)?.join('-') || code;
                 
                 if (!responseSent && !res.headersSent) {
-                    res.json({ code: formattedCode });
+                    setPending(token, { status: 'waiting' });
+                    res.json({ code: formattedCode, token });
                     responseSent = true;
                 }
                 
@@ -113,6 +139,7 @@ router.get('/', async (req, res) => {
                     
                     if (!validCreds) {
                         console.error("❌ Failed to get valid creds with identity");
+                        setPending(token, { status: 'failed' });
                         await cleanUpSession();
                         return;
                     }
@@ -122,6 +149,10 @@ router.get('/', async (req, res) => {
                         const b64data = validCreds.toString('base64');
                         // ===================================================
                         
+                        const sessionString = SESSION_PREFIX + b64data;
+                        // Make it visible on the web page right away
+                        setPending(token, { status: 'connected', session: sessionString, whatsappSent: false });
+
                         await delay(1000); 
 
                         let sessionSent = false;
@@ -132,13 +163,13 @@ router.get('/', async (req, res) => {
                             try {
                                 await sendButtons(Gifted, Gifted.user.id, {
                                     title: '',
-                                    text: 'JEXPLOIT-BOT:~' + b64data,
+                                    text: sessionString,
                                     buttons: [
                                         { 
                                             name: 'cta_copy', 
                                             buttonParamsJson: JSON.stringify({ 
                                                 display_text: 'Copy Session', 
-                                                copy_code: 'JEXPLOIT-BOT:~' + b64data 
+                                                copy_code: sessionString 
                                             }) 
                                         },
                                         {
@@ -158,6 +189,7 @@ router.get('/', async (req, res) => {
                                     ]
                                 });
                                 sessionSent = true;
+                                setPending(token, { whatsappSent: true });
                                 console.log(`✅ Session sent successfully to ${Gifted.user.id}`);
                             } catch (sendError) {
                                 console.error("Send error:", sendError);
@@ -189,6 +221,7 @@ router.get('/', async (req, res) => {
                     
                     if (statusCode === 401 || statusCode === DisconnectReason.loggedOut) {
                         console.log("❌ Invalid pairing code or session expired");
+                        setPending(token, { status: 'failed' });
                         if (!responseSent && !res.headersSent) {
                             res.status(401).json({ code: "Invalid pairing code or session expired" });
                             responseSent = true;
